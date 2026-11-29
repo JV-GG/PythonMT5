@@ -35,18 +35,21 @@ from portal_link import (
     CLIENT_VERSION,
     PlanEnded,
     Unlinked,
+    check_link,
     clear_device_key,
     fetch_config,
     fetch_plan_pairs,
     link_poll,
     link_start,
     load_device_key,
+    unlink_remote,
     version_ok,
 )
 from settings_store import clamp_lot, load_settings, pairs_to_trade, save_settings
 
 SERVER_URL = os.environ.get("SIGNALTRADE_URL", "https://signal.beyond-signal.net").rstrip("/")
 LINK_TIMEOUT_S = 600
+LINK_CHECK_MS = 30_000   # how often the app asks the server "is this PC still linked?" (portal unlink shows up here)
 
 # ── Refined light palette (colour goes on data/action, not chrome) ───────────────
 GROUND = "#f4f6f6"       # window background
@@ -92,6 +95,7 @@ class BotApp:
         self.log_q: queue.Queue[str] = queue.Queue()
         self.running = False
         self.linking = False
+        self._link_checking = False
         self.device_key = load_device_key()
         self.allowed_pairs: list[str] = []
         self.pair_vars: dict[str, tk.BooleanVar] = {}
@@ -118,6 +122,7 @@ class BotApp:
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(300, self._drain_log)
+        root.after(1500, self._link_watch)
 
     # ── UI ───────────────────────────────────────────────────────────────────
     def _build(self) -> None:
@@ -446,7 +451,11 @@ class BotApp:
             self.log.see("end")
             self.log.configure(state="disabled")
         if self.running:
-            self._refresh_running_status()
+            import signal_watcher
+            if signal_watcher.portal_unlinked:
+                self._lost_link()   # the trading engine was refused: unlinked from the portal
+            else:
+                self._refresh_running_status()
         self.root.after(300, self._drain_log)
 
     def _refresh_running_status(self) -> None:
@@ -547,8 +556,62 @@ class BotApp:
             return
         if not messagebox.askyesno("Unlink", "Unlink this bot from your account?"):
             return
+        key = self.device_key
+
+        # Revoke it on the server too, so the portal's "Your bot" card clears (it refreshes every 20 s)
+        def revoke():
+            if key and not unlink_remote(SERVER_URL, key):
+                self._log("Couldn't reach Beyond Signal to unlink there. If the portal still shows this PC, "
+                          "click Unlink on the Trading Bot page.")
+        threading.Thread(target=revoke, daemon=True).start()
+        self._forget_link()
+        self._log("Bot unlinked from your account.")
+
+    def _link_watch(self) -> None:
+        """Every 30 s: is this PC still linked? An unlink in the portal (or by an admin, or linking another PC)
+        then shows here without restarting the app. Only a definite "unlinked" from the server clears the key."""
+        key = self.device_key
+        if key and not self.linking and not self._link_checking:
+            self._link_checking = True
+
+            def work():
+                try:
+                    state = check_link(SERVER_URL, key)
+                finally:
+                    self._link_checking = False
+                if state == "unlinked":
+                    self.root.after(0, lambda: self._lost_link(key))
+            threading.Thread(target=work, daemon=True).start()
+        self.root.after(LINK_CHECK_MS, self._link_watch)
+
+    def _lost_link(self, key: str | None = None) -> None:
+        """The server no longer accepts this PC's key: stop trading and go back to "Connect account"."""
+        if not self.device_key or (key is not None and key != self.device_key):
+            return   # already handled, or the customer re-linked in the meantime
+        was_running = self.running
+        if was_running:
+            self._on_stop()
+        self._forget_link()
+        self._log("This bot was unlinked from your Beyond Signal account. Connect it again to trade.")
+        messagebox.showwarning(
+            "Bot unlinked",
+            "This bot was unlinked from your Beyond Signal account (from the portal, or another PC was linked)."
+            + ("\n\nTrading has stopped. Open positions stay in MetaTrader 5 with their stop loss and take profit."
+               if was_running else "")
+            + "\n\nClick \"Connect account\" to link it again.",
+        )
+
+    def _forget_link(self) -> None:
+        """Drop the local key and reset the account / pairs UI (the server side is handled by the caller)."""
         clear_device_key()
         self.device_key = None
+        try:
+            from config import get_portal
+            portal = get_portal()
+            if portal is not None:
+                portal.set_key(None)
+        except Exception:
+            pass
         self.allowed_pairs = []
         for w in self.pairs_grid.winfo_children():
             w.destroy()
@@ -667,6 +730,10 @@ class BotApp:
         cfg = fetch_config(SERVER_URL, self.device_key)
         if not version_ok(cfg.get("minClientVersion", "0")):
             raise RuntimeError("This bot is out of date. Download the latest version from the portal.")
+        # The trading engine's portal client is created once per app run. Give it THIS key: after an unlink and
+        # re-link without restarting, it still held the old, revoked key and every poll said "no longer linked".
+        from config import get_portal
+        get_portal().set_key(self.device_key)
         for k, v in (cfg.get("rules") or {}).items():
             if hasattr(s, k):
                 setattr(s, k, v)

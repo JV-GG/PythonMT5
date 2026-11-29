@@ -29,7 +29,7 @@ logger = logging.getLogger("portal")
 _SERVICE = "BeyondSignalBot"
 _ACCOUNT = "device_key"
 _TOKEN_SKEW = 60  # refresh a token this many seconds before it expires
-CLIENT_VERSION = "1.1.4"
+CLIENT_VERSION = "1.1.5"
 
 
 # ── device key storage ────────────────────────────────────────────────────────
@@ -156,7 +156,12 @@ class PortalClient:
     _exp: float = 0.0
     allowed_mt5: set[str] = field(default_factory=set)  # MT5 codes the account may trade, e.g. {"XAUUSD"}
 
-    def set_key(self, key: str) -> None:
+    def set_key(self, key: str | None) -> None:
+        """Use this device key from now on. A different key (re-linked, or unlinked = None) drops the old
+        access token: it belongs to the old device, which the server has revoked."""
+        if key != self._key:
+            self._token, self._exp = None, 0.0
+            self.allowed_mt5 = set()
         self._key = key
 
     async def access_token(self, client: httpx.AsyncClient) -> str:
@@ -200,6 +205,30 @@ def fetch_plan_pairs(server_url: str, device_key: str) -> list[str]:
             return []
         r.raise_for_status()
         return [p.replace("/", "").upper() for p in r.json().get("pairs", [])]
+
+
+def check_link(server_url: str, device_key: str) -> str:
+    """Is this PC still linked? "linked", "unlinked" (revoked from the portal / admin / another PC linked),
+    or "unknown" (offline, server error, older server): only "unlinked" may clear the key."""
+    try:
+        with httpx.Client(base_url=server_url, timeout=10.0) as c:
+            r = c.get("/api/bot/link/status", headers={"x-bot-key": device_key})
+    except Exception:
+        return "unknown"
+    if r.status_code == 200:
+        return "linked"
+    if r.status_code == 401:
+        return "unlinked"
+    return "unknown"
+
+
+def unlink_remote(server_url: str, device_key: str) -> bool:
+    """Revoke this device on the server too, so the portal stops showing it as linked. Best effort."""
+    try:
+        with httpx.Client(base_url=server_url, timeout=10.0) as c:
+            return c.post("/api/bot/unlink", headers={"x-bot-key": device_key}).status_code == 200
+    except Exception:
+        return False
 
 
 def fetch_config(server_url: str, device_key: str) -> dict:

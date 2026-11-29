@@ -433,7 +433,7 @@ async def _fetch_signal(client: httpx.AsyncClient, pair_code: str) -> dict[str, 
             portal_block_new = True
             return None
         except Unlinked:
-            logger.error("This bot is no longer linked. Restart it and link again from the portal.")
+            _mark_unlinked()
             return None
         except Exception as e:
             _feed_failed(pair_code, f"token {_error_reason(e)}")
@@ -520,6 +520,16 @@ def _signal_age_minutes(timestamp: Any) -> float | None:
 
 _reject_until: dict[str, float] = {}  # pair -> time.time() until which opens are paused after a rejection
 portal_block_new = False  # portal mode: True once the Premium plan has lapsed (manage open trades, open no new ones)
+portal_unlinked = False   # portal mode: True once the server says this PC is no longer linked (the app then stops)
+
+
+def _mark_unlinked() -> None:
+    """The device key was revoked (unlinked in the portal, by an admin, or another PC linked). Logged once; the
+    desktop app sees the flag, stops trading and asks the customer to link again."""
+    global portal_unlinked
+    if not portal_unlinked:
+        logger.error("This bot was unlinked from your Beyond Signal account — no new trades. Link it again to resume.")
+    portal_unlinked = True
 
 
 async def _poll_and_fire(client: httpx.AsyncClient) -> None:
@@ -533,10 +543,11 @@ async def _poll_and_fire(client: httpx.AsyncClient) -> None:
         portal = get_portal()
         if portal is not None:
             # One request returns the latest signal for every pair this account may trade (vs one call per pair)
-            global portal_block_new
+            global portal_block_new, portal_unlinked
             try:
                 batch = await portal.fetch_signals(client, list(settings.allowed_symbols))
                 portal_block_new = False
+                portal_unlinked = False
                 _feed_ok("portal")
             except PlanEnded:
                 if not portal_block_new:
@@ -548,7 +559,7 @@ async def _poll_and_fire(client: httpx.AsyncClient) -> None:
                 logger.info("Signal session refreshed — reconnecting")
                 return
             except Unlinked:
-                logger.error("This bot is no longer linked. Restart it and link again from the portal.")
+                _mark_unlinked()
                 return
             except Exception as e:
                 _feed_failed("portal", _error_reason(e))
@@ -873,6 +884,8 @@ def start_watcher() -> bool:
     if _watcher_task is not None and not _watcher_task.done():
         return False
     _feed_down.clear()  # a fresh start shouldn't report an outage from the previous run
+    global portal_unlinked
+    portal_unlinked = False
     _watcher_task = asyncio.create_task(_watcher_loop())
     return True
 

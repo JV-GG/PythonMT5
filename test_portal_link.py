@@ -108,7 +108,27 @@ async def run_phase2():
         except Unlinked:
             assert False, "a refused token must not read as unlinked"
     assert p._token is None
-    assert CLIENT_VERSION == "1.1.4"
+    assert CLIENT_VERSION == "1.1.5"
+
+    # re-linking without restarting: a new key drops the old device's token, so the next call swaps the NEW key
+    keys_seen = []
+    def h_relink(req):
+        keys_seen.append(req.headers["x-bot-key"])
+        return httpx.Response(200, json={"accessToken": "new", "expiresInSec": 900, "pairs": []})
+    p = PortalClient(server_url="https://s", _key="bs_bot_old")
+    p._token, p._exp = "old-token", 10**12
+    p.set_key("bs_bot_old")          # same key: token kept
+    assert p._token == "old-token"
+    p.set_key("bs_bot_new")          # new key: token dropped
+    async with httpx.AsyncClient(transport=httpx.MockTransport(h_relink)) as c:
+        assert await p.access_token(c) == "new"
+    assert keys_seen == ["bs_bot_new"], keys_seen
+    p.set_key(None)                  # unlinked: no request, Unlinked
+    async with httpx.AsyncClient(transport=httpx.MockTransport(h_relink)) as c:
+        try:
+            await p.access_token(c); assert False, "expected Unlinked"
+        except Unlinked:
+            pass
 
     # version gate
     assert version_ok("1.0.0") is True
@@ -116,6 +136,43 @@ async def run_phase2():
     print("test_portal_link phase2: all checks passed")
 
 
+def run_link_sync():
+    """check_link / unlink_remote: only a definite 401 reads as unlinked; anything else is 'unknown'."""
+    import portal_link
+
+    real_client = httpx.Client
+
+    def with_server(handler):
+        portal_link.httpx.Client = lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
+
+    try:
+        with_server(lambda r: httpx.Response(200, json={"linked": True}))
+        assert portal_link.check_link("https://s", "bs_bot_k") == "linked"
+        with_server(lambda r: httpx.Response(401, json={"code": "unlinked"}))
+        assert portal_link.check_link("https://s", "bs_bot_k") == "unlinked"
+        for code in (500, 502, 404):   # server error / older server: never clears the key
+            with_server(lambda r, c=code: httpx.Response(c))
+            assert portal_link.check_link("https://s", "bs_bot_k") == "unknown"
+
+        def boom(r):
+            raise httpx.ConnectError("offline")
+        with_server(boom)
+        assert portal_link.check_link("https://s", "bs_bot_k") == "unknown"
+        assert portal_link.unlink_remote("https://s", "bs_bot_k") is False
+
+        seen = {}
+        def h_unlink(r):
+            seen["path"], seen["key"] = r.url.path, r.headers.get("x-bot-key")
+            return httpx.Response(200, json={"success": True})
+        with_server(h_unlink)
+        assert portal_link.unlink_remote("https://s", "bs_bot_k") is True
+        assert seen == {"path": "/api/bot/unlink", "key": "bs_bot_k"}, seen
+    finally:
+        portal_link.httpx.Client = real_client
+    print("test_portal_link link sync: all checks passed")
+
+
 if __name__ == "__main__":
     asyncio.run(run())
     asyncio.run(run_phase2())
+    run_link_sync()
