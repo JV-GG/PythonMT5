@@ -674,6 +674,7 @@ def should_execute_trade(
 _daily_start_balance: float | None = None
 _daily_loss_limit_hit: bool = False
 _daily_profit_target_hit: bool = False
+_loss_limit_rule_at_hit: tuple[float, float] | None = None   # (pct, min_usd) in force when the loss limit fired
 _last_reset_date: str | None = None
 
 # Equity peak tracking (resets every trading session with daily metrics)
@@ -695,6 +696,7 @@ def _save_daily_state() -> None:
         "peak_equity": _peak_equity,
         "loss_limit_hit": _daily_loss_limit_hit,
         "profit_target_hit": _daily_profit_target_hit,
+        "loss_rule_at_hit": list(_loss_limit_rule_at_hit) if _loss_limit_rule_at_hit else None,
     }
     try:
         tmp = DAILY_STATE_FILE + ".tmp"
@@ -712,6 +714,7 @@ def _restore_daily_state(today_str: str, is_past_start_time: bool) -> bool:
     Returns True if the state was restored.
     """
     global _daily_start_balance, _daily_loss_limit_hit, _daily_profit_target_hit, _last_reset_date, _peak_equity
+    global _loss_limit_rule_at_hit
     if get_settings().dry_run or not os.path.exists(DAILY_STATE_FILE):
         return False
     try:
@@ -727,6 +730,8 @@ def _restore_daily_state(today_str: str, is_past_start_time: bool) -> bool:
         _peak_equity = float(state["peak_equity"]) if state.get("peak_equity") is not None else None
         _daily_loss_limit_hit = bool(state.get("loss_limit_hit"))
         _daily_profit_target_hit = bool(state.get("profit_target_hit"))
+        r = state.get("loss_rule_at_hit")
+        _loss_limit_rule_at_hit = (float(r[0]), float(r[1])) if r else None
         _last_reset_date = saved_date
     except Exception as e:
         logger.warning(f"Could not restore daily state ({e}) — starting a fresh session")
@@ -788,6 +793,7 @@ def _reset_daily_metrics() -> None:
     Resets at the start of each local trading day (10:00 AM local time).
     """
     global _daily_start_balance, _daily_loss_limit_hit, _daily_profit_target_hit, _last_reset_date, _peak_equity
+    global _loss_limit_rule_at_hit
     local_now = datetime.now()
     today_str = local_now.strftime("%Y-%m-%d")
 
@@ -813,6 +819,7 @@ def _reset_daily_metrics() -> None:
         _daily_start_balance = info["balance"]
         _daily_loss_limit_hit = False
         _daily_profit_target_hit = False
+        _loss_limit_rule_at_hit = None
         _peak_equity = None          # reset equity peak watermark for the new session
         _last_reset_date = today_str
         logger.info(
@@ -910,6 +917,23 @@ def is_drawdown_safe() -> tuple[bool, float | None]:
     current_loss_usd = max(closed_floating_loss, baseline_loss)
     loss_percent = current_loss_usd / baseline if baseline > 0 else 0.0
 
+    global _loss_limit_rule_at_hit
+    rule = (float(drawdown_pct), float(min_usd))
+    if _daily_loss_limit_hit and _loss_limit_rule_at_hit is None:
+        _loss_limit_rule_at_hit = rule   # hit under an older bot that didn't save the rule: treat it as this one
+    if (_daily_loss_limit_hit and _loss_limit_rule_at_hit is not None and rule != _loss_limit_rule_at_hit
+            and current_loss_usd < allowed_loss_usd):
+        # The customer changed the limit in the app (stop -> edit -> start) to above today's loss -> resume.
+        # Only a changed setting lifts it: a recovering account under the same limit stays paused for the day.
+        _daily_loss_limit_hit = False
+        _loss_limit_rule_at_hit = None
+        _save_daily_state()
+        logger.info(
+            f"Daily loss limit raised (now ${allowed_loss_usd:.2f}) above today's loss ${current_loss_usd:.2f} "
+            f"— resuming trading."
+        )
+        return True, loss_percent
+
     if _daily_loss_limit_hit:
         # Already announced when the limit was first reached — don't repeat on every poll
         logger.debug(
@@ -919,6 +943,7 @@ def is_drawdown_safe() -> tuple[bool, float | None]:
 
     if current_loss_usd >= allowed_loss_usd:
         _daily_loss_limit_hit = True
+        _loss_limit_rule_at_hit = rule
         _save_daily_state()
         logger.warning(
             f"Daily drawdown limit reached | loss=${current_loss_usd:.2f} (limit=${allowed_loss_usd:.2f}) "
@@ -1075,16 +1100,18 @@ def is_daily_profit_target_safe() -> tuple[bool, dict | None]:
     target_pct = settings.daily_profit_target_pct
 
     hit_usd = closed_profit >= target_usd
-    hit_pct = profit_pct >= target_pct
+    # A percentage of 0 means "no % target" (the desktop app's own dollar target sets it so)
+    hit_pct = target_pct > 0 and profit_pct >= target_pct
 
     if _daily_profit_target_hit:
         if not (hit_usd or hit_pct):
-            # Target in .env was increased above today's closed profit -> resume trading
+            # The target was raised (.env or the app's settings) above today's closed profit -> resume trading
             _daily_profit_target_hit = False
             _save_daily_state()
             logger.info(
-                f"Daily profit target increased in .env (now {target_usd:.2f} / {target_pct:.1%}) above "
-                f"closed_profit={closed_profit:.2f} — resuming trading."
+                f"Daily profit target raised (now ${target_usd:.2f}"
+                + (f" / {target_pct:.1%}" if target_pct > 0 else "")
+                + f") above today's closed profit ${closed_profit:.2f} — resuming trading."
             )
             return True, info
         # Already announced when the target was first reached — don't repeat on every poll

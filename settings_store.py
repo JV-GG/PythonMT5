@@ -14,7 +14,13 @@ from portal_link import _keyring  # reuse the same credential backend as the dev
 
 _SERVICE = "BeyondSignalBot"
 _ACCOUNT = "gui_settings"
-FIELDS = ("mt5_login", "mt5_password", "mt5_server", "lot_size", "pairs")
+FIELDS = ("mt5_login", "mt5_password", "mt5_server", "lot_size", "pairs",
+          "profit_target_on", "profit_target_usd", "loss_limit_on", "loss_limit_usd")
+
+# Daily limits the customer starts with (the same dollar amounts the server rules used as their floor)
+DEFAULT_PROFIT_TARGET_USD = 50.0
+DEFAULT_LOSS_LIMIT_USD = 100.0
+MAX_DAILY_LIMIT_USD = 1_000_000.0
 
 
 def _settings_path() -> str:
@@ -71,6 +77,33 @@ def clamp_lot(value, lo: float = 0.01, hi: float = 1.0) -> float:
     if v != v:  # NaN
         return lo
     return max(lo, min(hi, v))
+
+
+def parse_limit_usd(value) -> float | None:
+    """A daily target / loss limit typed by the customer, in dollars: a positive amount (commas and a leading $
+    allowed), rounded to cents. None when it isn't one — the app then refuses to start and says why."""
+    s = str(value if value is not None else "").strip().replace(",", "").lstrip("$").strip()
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    if v != v or v <= 0 or v > MAX_DAILY_LIMIT_USD:  # NaN, zero/negative, absurd
+        return None
+    return round(v, 2)
+
+
+def daily_limit_rules(profit_on: bool, profit_usd: float, loss_on: bool, loss_usd: float) -> dict:
+    """The engine settings for the customer's daily limits (overlaid on the server's rules).
+    Dollar amounts only: the % parts are switched off (0 = no % target; loss limit = exactly the amount).
+    Unticked = no limit that day."""
+    return {
+        "daily_profit_target_enabled": bool(profit_on),
+        "daily_profit_target_usd": float(profit_usd),
+        "daily_profit_target_pct": 0.0,
+        "daily_drawdown_enabled": bool(loss_on),
+        "daily_drawdown_min_usd": float(loss_usd),
+        "daily_drawdown_pct": 0.0,
+    }
 
 
 def valid_account(value) -> bool:

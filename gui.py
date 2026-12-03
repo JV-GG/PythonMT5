@@ -45,7 +45,16 @@ from portal_link import (
     unlink_remote,
     version_ok,
 )
-from settings_store import clamp_lot, load_settings, pairs_to_trade, save_settings
+from settings_store import (
+    DEFAULT_LOSS_LIMIT_USD,
+    DEFAULT_PROFIT_TARGET_USD,
+    clamp_lot,
+    daily_limit_rules,
+    load_settings,
+    pairs_to_trade,
+    parse_limit_usd,
+    save_settings,
+)
 
 SERVER_URL = os.environ.get("SIGNALTRADE_URL", "https://signal.beyond-signal.net").rstrip("/")
 LINK_TIMEOUT_S = 600
@@ -239,6 +248,25 @@ class BotApp:
                      wraplength=430, justify="left", anchor="w", text_color=WARN_INK,
                      font=ctk.CTkFont(size=11, weight="bold")).pack(fill="x", padx=11, pady=8)
 
+        # Daily limits card: the customer's own profit target / loss limit, or none (untick)
+        b4 = self._card(cards, "Daily limits")
+        ctk.CTkLabel(b4, text="When a limit is reached the bot opens no new trades until the next day "
+                             f"(resets at {get_settings().local_time_start}, your PC's time). Trades already open "
+                             "keep being managed. Untick a limit to trade with no limit.",
+                     wraplength=440, justify="left", anchor="w", text_color=MUTED,
+                     font=ctk.CTkFont(size=12)).pack(fill="x", pady=(0, 6))
+        self.var_profit_on = tk.BooleanVar(value=True)
+        self.var_profit_usd = tk.StringVar(value=f"{DEFAULT_PROFIT_TARGET_USD:g}")
+        self.var_loss_on = tk.BooleanVar(value=True)
+        self.var_loss_usd = tk.StringVar(value=f"{DEFAULT_LOSS_LIMIT_USD:g}")
+        self.limit_checks: list[ctk.CTkCheckBox] = []
+        self.limit_entries: dict[str, tuple] = {}   # key -> (tick var, amount entry, hint label, hint text)
+        self._limit_row(b4, "profit", "Daily profit target", self.var_profit_on, self.var_profit_usd,
+                        "Stop for the day once today's closed profit reaches this.")
+        self._limit_row(b4, "loss", "Daily loss limit", self.var_loss_on, self.var_loss_usd,
+                        "Stop for the day once the account is down this much from today's start or "
+                        "today's high (open trades included).")
+
         # Pairs card
         b3 = self._card(cards, "Pairs to trade")
         ptop = ctk.CTkFrame(b3, fg_color="transparent")
@@ -303,6 +331,33 @@ class BotApp:
                                   border_width=0, font=ctk.CTkFont(family="Consolas", size=11), wrap="word")
         self.log.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
         self.log.configure(state="disabled")
+
+    def _limit_row(self, parent, key: str, title: str, on_var: tk.BooleanVar, usd_var: tk.StringVar,
+                   hint: str) -> None:
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=(8, 0))
+        cb = ctk.CTkCheckBox(row, text=title, variable=on_var, onvalue=True, offvalue=False,
+                             checkbox_width=18, checkbox_height=18, corner_radius=5, fg_color=TEAL,
+                             hover_color=TEAL_HOVER, text_color=INK, font=ctk.CTkFont(size=13, weight="bold"),
+                             command=self._sync_limit_entries)
+        cb.pack(side="left")
+        entry = ctk.CTkEntry(row, textvariable=usd_var, width=110, height=34, corner_radius=9)
+        entry.pack(side="right")
+        ctk.CTkLabel(row, text="USD  $", text_color=MUTED, font=ctk.CTkFont(size=12)).pack(side="right", padx=(0, 6))
+        label = ctk.CTkLabel(parent, text=hint, wraplength=440, justify="left", anchor="w",
+                             text_color=FAINT, font=ctk.CTkFont(size=11))
+        label.pack(fill="x", padx=(26, 0))
+        self.limit_checks.append(cb)
+        self.limit_entries[key] = (on_var, entry, label, hint)
+
+    def _sync_limit_entries(self) -> None:
+        """An unticked limit's amount is greyed out (and says so); inputs stay locked while trading."""
+        for on_var, entry, label, hint in self.limit_entries.values():
+            on = bool(on_var.get())
+            entry.configure(state="normal" if on and not self.running else "disabled",
+                            text_color=INK if on else FAINT)
+            label.configure(text=hint if on else "Off — no limit, the bot keeps trading all day.",
+                            text_color=FAINT if on else WARN_INK)
 
     def _reset_log_width(self) -> None:
         total = self.pane.winfo_width()
@@ -461,9 +516,15 @@ class BotApp:
     def _refresh_running_status(self) -> None:
         """While running, say honestly whether signals are arriving (not just "Running" during a server outage)."""
         import signal_watcher
+        import mt5_service
         down = signal_watcher.feed_down_minutes()
+        s = get_settings()
         if signal_watcher.portal_block_new:
             text, color = "● Plan ended — managing open trades, no new ones", WARN_INK
+        elif s.daily_drawdown_enabled and mt5_service._daily_loss_limit_hit:
+            text, color = f"● Daily loss limit reached — no new trades until {s.local_time_start}", WARN_INK
+        elif s.daily_profit_target_enabled and mt5_service._daily_profit_target_hit:
+            text, color = f"● Daily profit target reached — no new trades until {s.local_time_start}", GREEN
         elif down is not None and down >= 1:
             text, color = f"● Running — waiting for signals (server not responding for {down:.0f} min)", WARN_INK
         else:
@@ -477,12 +538,34 @@ class BotApp:
         if s.get("lot_size"):
             self.var_lot.set(str(s["lot_size"]))
         self._saved_pairs = list(s.get("pairs") or [])
+        # Daily limits (a settings file from before v1.1.6 has none: both on, at the defaults)
+        if s.get("profit_target_on") is not None:
+            self.var_profit_on.set(bool(s["profit_target_on"]))
+        if s.get("profit_target_usd"):
+            self.var_profit_usd.set(str(s["profit_target_usd"]))
+        if s.get("loss_limit_on") is not None:
+            self.var_loss_on.set(bool(s["loss_limit_on"]))
+        if s.get("loss_limit_usd"):
+            self.var_loss_usd.set(str(s["loss_limit_usd"]))
+        self._sync_limit_entries()
 
     def _collect(self) -> dict:
         return {
             "lot_size": clamp_lot(self.var_lot.get()),
             "pairs": [p for p, v in self.pair_vars.items() if v.get()],
+            "profit_target_on": bool(self.var_profit_on.get()),
+            "profit_target_usd": self.var_profit_usd.get().strip(),
+            "loss_limit_on": bool(self.var_loss_on.get()),
+            "loss_limit_usd": self.var_loss_usd.get().strip(),
         }
+
+    def _limits_error(self, data: dict) -> str | None:
+        """Why the daily limits can't be used as typed, or None when they're fine."""
+        if data["profit_target_on"] and parse_limit_usd(data["profit_target_usd"]) is None:
+            return "Enter a daily profit target in dollars (for example 50), or untick it for no target."
+        if data["loss_limit_on"] and parse_limit_usd(data["loss_limit_usd"]) is None:
+            return "Enter a daily loss limit in dollars (for example 100), or untick it for no limit."
+        return None
 
     # ── link state ─────────────────────────────────────────────────────────────
     def _refresh_link_state(self) -> None:
@@ -700,6 +783,10 @@ class BotApp:
         if not self.device_key:
             messagebox.showerror("Connect first", "Connect your Beyond Signal account first.")
             return
+        err = self._limits_error(data)
+        if err:
+            messagebox.showerror("Daily limits", err)
+            return
         save_settings(data)
 
         self.start_btn.configure(state="disabled")
@@ -740,6 +827,21 @@ class BotApp:
         s.min_lot = float(cfg.get("minLot", s.min_lot))
         s.max_lot = float(cfg.get("maxLot", s.max_lot))
         s.lot_size = clamp_lot(s.lot_size, s.min_lot, s.max_lot)
+
+        # The customer's own daily limits replace the server's daily profit target / drawdown rules
+        err = self._limits_error(data)
+        if err:
+            raise RuntimeError(err)
+        profit = parse_limit_usd(data["profit_target_usd"]) or DEFAULT_PROFIT_TARGET_USD
+        loss = parse_limit_usd(data["loss_limit_usd"]) or DEFAULT_LOSS_LIMIT_USD
+        for k, v in daily_limit_rules(data["profit_target_on"], profit, data["loss_limit_on"], loss).items():
+            setattr(s, k, v)
+        logging.getLogger("limits").info(
+            "Daily limits: profit target "
+            + (f"${profit:,.2f}" if data["profit_target_on"] else "off (no limit)")
+            + " · loss limit "
+            + (f"${loss:,.2f}" if data["loss_limit_on"] else "off (no limit)")
+        )
         return s
 
     def _start_worker(self, data: dict) -> None:
@@ -910,11 +1012,13 @@ class BotApp:
 
     def _set_inputs_enabled(self, on: bool) -> None:
         state = "normal" if on else "disabled"
-        for w in (*self.entries, *self.pair_widgets, self.link_btn, self.sel_all_btn, self.clr_all_btn):
+        for w in (*self.entries, *self.pair_widgets, *self.limit_checks, self.link_btn, self.sel_all_btn,
+                  self.clr_all_btn):
             try:
                 w.configure(state=state)
             except Exception:
                 pass
+        self._sync_limit_entries()   # an unticked limit's amount stays greyed out
 
     def _on_close(self) -> None:
         # Closing the window stops the bot (the customer's choice): no hidden background trading.
