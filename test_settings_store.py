@@ -61,6 +61,68 @@ def test_engine_uses_pair_lot():
         s.portal_mode, s.lot_size, s.pair_lots, s.min_lot, s.max_lot, s.allowed_symbols = saved
 
 
+def test_ladder():
+    # recommended values (all boxes empty or default) -> the server's ladder exactly
+    locks, err = ss.parse_ladder({})
+    assert err is None
+    assert locks == {"early_step_25_lock_pct": 0.02, "early_step_30_lock_pct": 0.05, "early_step_40_lock_pct": 0.10,
+                     "early_step_50_lock_pct": 0.25, "phase1_lock_pct": 0.50, "phase2_lock_pct": 0.70,
+                     "trailing_sl_pct": 0.20}, locks
+    assert ss.parse_ladder(ss.default_ladder()) == (locks, None)
+
+    # customer values, "%" allowed
+    locks, err = ss.parse_ladder({"phase1": "55%", "phase2": "80", "trailing": "15"})
+    assert err is None and locks["phase1_lock_pct"] == 0.55 and locks["phase2_lock_pct"] == 0.8
+    assert locks["trailing_sl_pct"] == 0.15
+
+    # a lock at/above its trigger would put the SL at or past the price
+    _, err = ss.parse_ladder({"phase1": "60"})
+    assert err and "below 60%" in err
+    _, err = ss.parse_ladder({"early_step_25": "abc"})
+    assert err and "number" in err
+    # a later step can't lock less than an earlier one
+    _, err = ss.parse_ladder({"early_step_40": "1"})
+    assert err and "can't be less" in err
+    _, err = ss.parse_ladder({"trailing": "2"})
+    assert err and "between 5% and 100%" in err
+
+    # early protection off: early boxes aren't checked against the order, and aren't sent
+    locks, err = ss.parse_ladder({"early_step_50": "40", "phase1": "30"}, early_on=False)
+    assert err is None and "early_step_50_lock_pct" not in locks and locks["phase1_lock_pct"] == 0.30
+
+    rules = ss.ladder_rules(False, True, {})
+    assert rules == {"adaptive_sl_tp_enabled": False, "early_risk_reduction_enabled": True}
+
+
+def test_monitor_leaves_trades_alone_when_off():
+    """Adaptive SL & TP off: the monitor never reads prices or moves a stop loss for the bot's trades."""
+    import trade_monitor as tm
+    from config import get_settings
+    from schemas import TradeInfo
+    s = get_settings()
+    saved = (s.adaptive_sl_tp_enabled, tm._get_tick, tm.save_active_trades, tm._m1_atr)
+    calls = []
+    try:
+        tm.save_active_trades = lambda: None   # never touch a real bot's active_trades file
+        tm._m1_atr = lambda sym, period: 0.0
+        tm.active_trades[987654] = TradeInfo(order_id=987654, symbol="XAUUSD", direction="buy", entry_price=2000.0,
+                                             initial_sl=1990.0, initial_tp1=2010.0)
+        tm._get_tick = lambda sym: calls.append(sym) or {"bid": 2008.0, "ask": 2008.2}
+        pos = {"ticket": 987654, "symbol": "XAUUSD", "type": "buy", "sl": 1990.0, "tp": 2010.0, "price_open": 2000.0}
+        s.adaptive_sl_tp_enabled = False
+        tm._process_one_position(pos)
+        assert calls == [], "off: no price read, no SL/TP change"
+        s.adaptive_sl_tp_enabled = True
+        try:
+            tm._process_one_position(pos)
+        except Exception:
+            pass   # no MT5 here; reaching the price read is what matters
+        assert calls == ["XAUUSD"], calls
+    finally:
+        s.adaptive_sl_tp_enabled, tm._get_tick, tm.save_active_trades, tm._m1_atr = saved
+        tm.active_trades.pop(987654, None)
+
+
 def test_roundtrip_file(tmp_path, monkeypatch):
     # force the file fallback (no keyring backend)
     monkeypatch.setattr(ss, "_keyring", lambda: None)
@@ -80,6 +142,8 @@ if __name__ == "__main__":
     test_pairs_to_trade()
     test_pair_lots()
     test_engine_uses_pair_lot()
+    test_ladder()
+    test_monitor_leaves_trades_alone_when_off()
     # tiny stand-ins so the file runs without pytest
     import tempfile, types
     with tempfile.TemporaryDirectory() as d:

@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     monitor_tp1_proximity_pct: float = 0.10
 
     # Adaptive SL/TP Customization
+    adaptive_sl_tp_enabled: bool = True        # off: the monitor never moves SL/TP (trades keep the signal's SL and TP1)
     early_risk_reduction_enabled: bool = True
     early_risk_cut_trigger_pct: float = 0.20   # 20% of TP1 move -> cut SL risk by 50%
     early_step_25_trigger_pct: float = 0.25    # 25% of TP1 move -> lock 2% of TP1 profit

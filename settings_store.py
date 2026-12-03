@@ -15,7 +15,22 @@ from portal_link import _keyring  # reuse the same credential backend as the dev
 _SERVICE = "BeyondSignalBot"
 _ACCOUNT = "gui_settings"
 FIELDS = ("mt5_login", "mt5_password", "mt5_server", "lot_size", "pairs", "pair_lots",
-          "profit_target_on", "profit_target_usd", "loss_limit_on", "loss_limit_usd")
+          "profit_target_on", "profit_target_usd", "loss_limit_on", "loss_limit_usd",
+          "adaptive_on", "early_on", "ladder")
+
+# Adaptive SL & TP ladder the customer can tune: (key, engine setting, price trigger as % of the way to TP1,
+# recommended lock %). Triggers are fixed; the customer sets how much profit each step locks. The recommended
+# values are the ones the server rules use (PythonMT5/config.py, Signal-Trading lib/botRules.ts).
+LADDER_STEPS = (
+    ("early_step_25", "early_step_25_lock_pct", 25, 2),
+    ("early_step_30", "early_step_30_lock_pct", 30, 5),
+    ("early_step_40", "early_step_40_lock_pct", 40, 10),
+    ("early_step_50", "early_step_50_lock_pct", 50, 25),
+    ("phase1", "phase1_lock_pct", 60, 50),
+    ("phase2", "phase2_lock_pct", 90, 70),    # near TP1 (within 10% of it): TP also moves on to TP2
+)
+TRAILING_DEFAULT = 20   # after TP1: SL trails this % of the entry-to-TP2 distance behind price
+TRAILING_MIN, TRAILING_MAX = 5, 100
 
 # Daily limits the customer starts with (the same dollar amounts the server rules used as their floor)
 DEFAULT_PROFIT_TARGET_USD = 50.0
@@ -97,6 +112,53 @@ def parse_pair_lots(raw, lo: float = 0.01, hi: float = 1.0) -> tuple[dict[str, f
             return {}, f"The lot size for {code} must be between {lo:g} and {hi:g}."
         out[code] = round(lot, 2)
     return out, None
+
+
+def default_ladder() -> dict[str, str]:
+    """The recommended lock % per step (and the trailing %), as the settings page shows them."""
+    out = {key: f"{lock:g}" for key, _, _, lock in LADDER_STEPS}
+    out["trailing"] = f"{TRAILING_DEFAULT:g}"
+    return out
+
+
+def parse_ladder(raw, early_on: bool = True) -> tuple[dict[str, float], str | None]:
+    """The customer's lock percentages -> {engine setting: fraction}. Empty box = the recommended value.
+    Each lock must be below its trigger (otherwise the stop loss would sit at or past the price) and at least the
+    step before it (the stop loss only ever moves forward). Early steps are skipped when early protection is off."""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict[str, float] = {}
+    prev_lock, prev_label = -1.0, ""
+    for key, setting, trigger, default in LADDER_STEPS:
+        text = str(raw.get(key) if raw.get(key) is not None else "").strip().rstrip("%").strip()
+        label = "near TP1" if key == "phase2" else f"the {trigger}% step"
+        try:
+            lock = float(text) if text else float(default)
+        except ValueError:
+            return {}, f"The lock for {label} must be a number of percent, like {default}."
+        if lock != lock or lock < 0 or lock >= trigger:
+            return {}, f"The lock for {label} must be from 0 up to below {trigger}%."
+        if key.startswith("early_step") and not early_on:
+            continue
+        if lock < prev_lock:
+            return {}, f"The lock for {label} ({lock:g}%) can't be less than {prev_label} ({prev_lock:g}%)."
+        out[setting] = round(lock / 100.0, 4)
+        prev_lock, prev_label = lock, label
+    text = str(raw.get("trailing") if raw.get("trailing") is not None else "").strip().rstrip("%").strip()
+    try:
+        trail = float(text) if text else float(TRAILING_DEFAULT)
+    except ValueError:
+        return {}, f"The trailing distance must be a number of percent, like {TRAILING_DEFAULT}."
+    if trail != trail or trail < TRAILING_MIN or trail > TRAILING_MAX:
+        return {}, f"The trailing distance must be between {TRAILING_MIN}% and {TRAILING_MAX}%."
+    out["trailing_sl_pct"] = round(trail / 100.0, 4)
+    return out, None
+
+
+def ladder_rules(adaptive_on: bool, early_on: bool, locks: dict[str, float]) -> dict:
+    """Engine settings for the customer's adaptive SL & TP (overlaid on the server's rules)."""
+    rules: dict = {"adaptive_sl_tp_enabled": bool(adaptive_on), "early_risk_reduction_enabled": bool(early_on)}
+    rules.update(locks)
+    return rules
 
 
 def parse_limit_usd(value) -> float | None:

@@ -251,6 +251,9 @@ def _process_one_position(pos: dict) -> None:
     trade = active_trades.get(ticket)
     if trade is None:
         return
+    if not get_settings().adaptive_sl_tp_enabled:
+        # The customer turned adaptive SL & TP off: leave the signal's stop loss and take profit as they are
+        return
 
     tick = _get_tick(symbol)
     if tick is None:
@@ -310,7 +313,7 @@ def _process_one_position(pos: dict) -> None:
                 trade.current_tp = applied_tp
                 current_sl = applied_sl
                 current_tp = applied_tp
-                logger.info(f"[{ticket}] {symbol} {direction.upper()} | Phase 1 lock SL applied (+50% TP1 distance) | applied_sl={applied_sl:.5f} (target={locked_sl:.5f}) price={price:.5f}")
+                logger.info(f"[{ticket}] {symbol} {direction.upper()} | Phase 1 lock SL applied (+{settings.phase1_lock_pct:.0%} TP1 distance) | applied_sl={applied_sl:.5f} (target={locked_sl:.5f}) price={price:.5f}")
             else:
                 logger.info(f"[{ticket}] {symbol} {direction.upper()} | Phase 1 (60% TP1) reached at price={price:.5f}; transitioning to PHASE_PARTIAL_LOCK (SL already at {current_sl:.5f})")
             save_active_trades()

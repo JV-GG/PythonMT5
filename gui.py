@@ -48,8 +48,12 @@ from portal_link import (
 from settings_store import (
     DEFAULT_LOSS_LIMIT_USD,
     DEFAULT_PROFIT_TARGET_USD,
+    LADDER_STEPS,
     clamp_lot,
     daily_limit_rules,
+    default_ladder,
+    ladder_rules,
+    parse_ladder,
     load_settings,
     pairs_to_trade,
     parse_limit_usd,
@@ -420,12 +424,130 @@ class BotApp:
                                         font=ctk.CTkFont(size=12, weight="bold"), command=self._on_unlink)
         self.unlink_btn.pack(side="right")
 
+        self._build_ladder_card(wrap)
+
         # About
         ab = self._card(wrap, "About")
         ctk.CTkLabel(ab, text=f"Beyond Signal Bot · v{CLIENT_VERSION}", anchor="w", text_color=INK,
                      font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w")
         ctk.CTkLabel(ab, text="You're on the latest version.", anchor="w", text_color=FAINT,
                      font=ctk.CTkFont(size=11)).pack(anchor="w", pady=(2, 0))
+
+    def _build_ladder_card(self, wrap) -> None:
+        """Adaptive SL & TP: on/off, early protection on/off, and how much profit each step locks."""
+        card = self._card(wrap, "Adaptive stop loss & take profit")
+        self.var_adaptive_on = tk.BooleanVar(value=True)
+        self.var_early_on = tk.BooleanVar(value=True)
+        self.ladder_vars: dict[str, tk.StringVar] = {k: tk.StringVar(value=v) for k, v in default_ladder().items()}
+        self.ladder_entries: dict[str, ctk.CTkEntry] = {}
+        self.ladder_rows: list = []   # ([(label, normal colour)], is_early_step): greyed when switched off
+
+        def switch(parent, text, var, sub):
+            row = ctk.CTkFrame(parent, fg_color="transparent")
+            row.pack(fill="x", pady=(0, 8))
+            sw = ctk.CTkSwitch(row, text=text, variable=var, onvalue=True, offvalue=False,
+                               progress_color=TEAL, button_hover_color=TEAL_HOVER, text_color=INK,
+                               font=ctk.CTkFont(size=13, weight="bold"), command=self._sync_ladder)
+            sw.pack(anchor="w")
+            ctk.CTkLabel(row, text=sub, wraplength=560, justify="left", anchor="w", text_color=FAINT,
+                         font=ctk.CTkFont(size=11)).pack(fill="x", padx=(48, 0))
+            return sw
+
+        self.adaptive_switch = switch(
+            card, "Adaptive SL & TP", self.var_adaptive_on,
+            "Moves the stop loss into profit as price heads to the signal's TP1, then moves the take profit on to "
+            "TP2 and trails it. Off: every trade keeps the signal's stop loss and take profit (TP1) unchanged.")
+        self.early_switch = switch(
+            card, "Early protection", self.var_early_on,
+            "The small steps before 60%: cut the risk in half at 20%, then lock a little profit at 25-50%.")
+
+        ctk.CTkLabel(card, text="Lock = how far the stop loss moves toward TP1, in % of the entry-to-TP1 distance "
+                                "(50% = halfway). Leave a box empty for the recommended value.",
+                     wraplength=560, justify="left", anchor="w", text_color=MUTED,
+                     font=ctk.CTkFont(size=11)).pack(fill="x", pady=(4, 6))
+
+        table = ctk.CTkFrame(card, fg_color=NEUTRAL_BG, corner_radius=10)
+        table.pack(fill="x")
+        table.columnconfigure(0, weight=1)
+        ctk.CTkLabel(table, text="When price reaches", text_color=MUTED, anchor="w",
+                     font=ctk.CTkFont(size=11, weight="bold")).grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
+        ctk.CTkLabel(table, text="Stop loss locks", text_color=MUTED, anchor="e",
+                     font=ctk.CTkFont(size=11, weight="bold")).grid(row=0, column=1, columnspan=2, sticky="e",
+                                                                    padx=12, pady=(8, 2))
+
+        def row(r, label, key=None, note="", early=False):
+            lab = ctk.CTkLabel(table, text=label, text_color=INK, anchor="w", font=ctk.CTkFont(size=12))
+            lab.grid(row=r, column=0, sticky="w", padx=12, pady=3)
+            widgets = [(lab, INK)]
+            if key is None:
+                n = ctk.CTkLabel(table, text=note, text_color=MUTED, anchor="e", font=ctk.CTkFont(size=12))
+                n.grid(row=r, column=1, columnspan=2, sticky="e", padx=12, pady=3)
+                widgets.append((n, MUTED))
+            else:
+                e = ctk.CTkEntry(table, textvariable=self.ladder_vars[key], width=56, height=28, corner_radius=7,
+                                 justify="center", font=ctk.CTkFont(size=12))
+                e.grid(row=r, column=1, sticky="e", pady=3)
+                pct = ctk.CTkLabel(table, text=f"%{note}", text_color=MUTED, anchor="w", font=ctk.CTkFont(size=12))
+                pct.grid(row=r, column=2, sticky="w", padx=(4, 12), pady=3)
+                self.ladder_entries[key] = e
+                widgets.append((pct, MUTED))
+            self.ladder_rows.append((widgets, early))
+
+        row(1, "20% of the way to TP1", note="risk cut in half", early=True)
+        r = 2
+        for key, _, trigger, _ in LADDER_STEPS:
+            if key == "phase2":
+                row(r, "Near TP1 (90%) — TP moves on to TP2", key)
+            elif key == "phase1":
+                row(r, "60% of the way to TP1", key, note="  then follows price")
+            else:
+                row(r, f"{trigger}% of the way to TP1", key, early=True)
+            r += 1
+        row(r, "After TP1 — stop loss trails behind price by", "trailing", note=" of entry→TP2")
+        ctk.CTkFrame(table, fg_color="transparent", height=6).grid(row=r + 1, column=0)
+
+        brow = ctk.CTkFrame(card, fg_color="transparent")
+        brow.pack(fill="x", pady=(10, 0))
+        self.ladder_note = ctk.CTkLabel(brow, text="", wraplength=420, justify="left", anchor="w",
+                                        text_color=WARN_INK, font=ctk.CTkFont(size=11, weight="bold"))
+        self.ladder_note.pack(side="left", fill="x", expand=True)
+        self.ladder_reset_btn = ctk.CTkButton(brow, text="Reset to recommended", width=160, height=30,
+                                              corner_radius=9, fg_color="transparent", hover_color=TEAL_TINT,
+                                              text_color=TEAL_INK, border_width=1, border_color=TEAL,
+                                              font=ctk.CTkFont(size=12, weight="bold"), command=self._reset_ladder)
+        self.ladder_reset_btn.pack(side="right")
+
+    def _reset_ladder(self) -> None:
+        if self.running:
+            return
+        self.var_adaptive_on.set(True)
+        self.var_early_on.set(True)
+        for k, v in default_ladder().items():
+            self.ladder_vars[k].set(v)
+        self._sync_ladder()
+
+    def _sync_ladder(self) -> None:
+        """Grey out what's switched off; lock everything while trading (changes apply on the next Start)."""
+        adaptive = bool(self.var_adaptive_on.get())
+        early = bool(self.var_early_on.get())
+        editable = not self.running
+        for sw in (self.adaptive_switch, self.ladder_reset_btn):
+            sw.configure(state="normal" if editable else "disabled")
+        self.early_switch.configure(state="normal" if editable and adaptive else "disabled")
+        early_keys = {k for k, *_ in LADDER_STEPS if k.startswith("early_step")}
+        for key, e in self.ladder_entries.items():
+            on = adaptive and (early or key not in early_keys)
+            e.configure(state="normal" if on and editable else "disabled", text_color=INK if on else FAINT)
+        for widgets, is_early in self.ladder_rows:
+            on = adaptive and (early or not is_early)
+            for w, color in widgets:
+                w.configure(text_color=color if on else FAINT)
+        if self.running:
+            self.ladder_note.configure(text="Stop trading to change these.", text_color=MUTED)
+        elif not adaptive:
+            self.ladder_note.configure(text="Off — trades keep the signal's stop loss and TP1.", text_color=WARN_INK)
+        else:
+            self.ladder_note.configure(text="")
 
     def _show_settings(self) -> None:
         self._refresh_settings_account()
@@ -556,6 +678,16 @@ class BotApp:
         if s.get("loss_limit_usd"):
             self.var_loss_usd.set(str(s["loss_limit_usd"]))
         self._sync_limit_entries()
+        # Adaptive SL & TP (before v1.1.8 none saved: on, recommended values)
+        if s.get("adaptive_on") is not None:
+            self.var_adaptive_on.set(bool(s["adaptive_on"]))
+        if s.get("early_on") is not None:
+            self.var_early_on.set(bool(s["early_on"]))
+        if isinstance(s.get("ladder"), dict):
+            for k, v in s["ladder"].items():
+                if k in self.ladder_vars and v is not None:
+                    self.ladder_vars[k].set(str(v))
+        self._sync_ladder()
 
     def _collect(self) -> dict:
         # Per-pair lots: what's in the boxes now; pairs not shown (plan not loaded yet) keep their saved lot
@@ -574,6 +706,9 @@ class BotApp:
             "profit_target_usd": self.var_profit_usd.get().strip(),
             "loss_limit_on": bool(self.var_loss_on.get()),
             "loss_limit_usd": self.var_loss_usd.get().strip(),
+            "adaptive_on": bool(self.var_adaptive_on.get()),
+            "early_on": bool(self.var_early_on.get()),
+            "ladder": {k: v.get().strip() for k, v in self.ladder_vars.items()},
         }
 
     def _limits_error(self, data: dict) -> str | None:
@@ -581,6 +716,10 @@ class BotApp:
         _, lot_err = parse_pair_lots(data.get("pair_lots"))
         if lot_err:
             return lot_err
+        if data.get("adaptive_on"):
+            _, ladder_err = parse_ladder(data.get("ladder"), bool(data.get("early_on")))
+            if ladder_err:
+                return "Adaptive SL & TP (Settings ⚙): " + ladder_err
         if data["profit_target_on"] and parse_limit_usd(data["profit_target_usd"]) is None:
             return "Enter a daily profit target in dollars (for example 50), or untick it for no target."
         if data["loss_limit_on"] and parse_limit_usd(data["loss_limit_usd"]) is None:
@@ -874,6 +1013,22 @@ class BotApp:
             + f" (default {s.lot_size:g})"
         )
 
+        # The customer's adaptive SL & TP: on/off, early protection, lock % per step (replace the server's ladder)
+        locks, _ = parse_ladder(data.get("ladder"), bool(data.get("early_on"))) if data.get("adaptive_on") else ({}, None)
+        for k, v in ladder_rules(data.get("adaptive_on", True), data.get("early_on", True), locks).items():
+            setattr(s, k, v)
+        if not s.adaptive_sl_tp_enabled:
+            logging.getLogger("ladder").info("Adaptive SL & TP: off — trades keep the signal's stop loss and TP1")
+        else:
+            steps = [(t, getattr(s, setting)) for k, setting, t, _ in LADDER_STEPS
+                     if s.early_risk_reduction_enabled or not k.startswith("early_step")]
+            logging.getLogger("ladder").info(
+                "Adaptive SL & TP: on"
+                + ("" if s.early_risk_reduction_enabled else " (early protection off)")
+                + " · locks " + ", ".join(f"{t}%→{lock:.0%}" for t, lock in steps)
+                + f" · trail {s.trailing_sl_pct:.0%}"
+            )
+
         # The customer's own daily limits replace the server's daily profit target / drawdown rules
         profit = parse_limit_usd(data["profit_target_usd"]) or DEFAULT_PROFIT_TARGET_USD
         loss = parse_limit_usd(data["loss_limit_usd"]) or DEFAULT_LOSS_LIMIT_USD
@@ -1068,6 +1223,7 @@ class BotApp:
             except Exception:
                 pass
         self._sync_limit_entries()   # an unticked limit's amount stays greyed out
+        self._sync_ladder()          # the settings page's adaptive SL & TP too
 
     def _on_close(self) -> None:
         # Closing the window stops the bot (the customer's choice): no hidden background trading.
