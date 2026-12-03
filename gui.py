@@ -53,6 +53,7 @@ from settings_store import (
     load_settings,
     pairs_to_trade,
     parse_limit_usd,
+    parse_pair_lots,
     save_settings,
 )
 
@@ -108,7 +109,9 @@ class BotApp:
         self.device_key = load_device_key()
         self.allowed_pairs: list[str] = []
         self.pair_vars: dict[str, tk.BooleanVar] = {}
-        self.pair_widgets: list[ctk.CTkCheckBox] = []
+        self.pair_widgets: list = []            # pair tick boxes + lot boxes (locked while trading)
+        self.pair_lot_entries: dict[str, ctk.CTkEntry] = {}
+        self._saved_pair_lots: dict[str, str] = {}
         self._pair_imgs: list[ctk.CTkImage] = []
         self.entries: list[ctk.CTkEntry] = []
 
@@ -240,7 +243,10 @@ class BotApp:
                              "Open MT5 and log in — no account number or password needed here.",
                      wraplength=440, justify="left", anchor="w", text_color=MUTED,
                      font=ctk.CTkFont(size=12)).pack(fill="x", pady=(0, 4))
-        self._field(b2, "Lot size per trade (0.01–1.00)", self.var_lot, full=False)
+        self._field(b2, "Default lot size per trade (0.01–1.00)", self.var_lot, full=False)
+        ctk.CTkLabel(b2, text="Used for every pair without its own lot. Set a pair's lot under \"Pairs to trade\".",
+                     wraplength=440, justify="left", anchor="w", text_color=FAINT,
+                     font=ctk.CTkFont(size=11)).pack(fill="x", pady=(4, 0))
         note = ctk.CTkFrame(b2, fg_color=WARN_BG, corner_radius=9, border_width=1, border_color=WARN_EDGE)
         note.pack(fill="x", pady=(10, 0))
         ctk.CTkLabel(note, text="⚠  Keep risk small. With about $1,000 equity, stay at or below 0.05 lots "
@@ -538,6 +544,8 @@ class BotApp:
         if s.get("lot_size"):
             self.var_lot.set(str(s["lot_size"]))
         self._saved_pairs = list(s.get("pairs") or [])
+        saved_lots = s.get("pair_lots")
+        self._saved_pair_lots = {str(k): str(v) for k, v in saved_lots.items()} if isinstance(saved_lots, dict) else {}
         # Daily limits (a settings file from before v1.1.6 has none: both on, at the defaults)
         if s.get("profit_target_on") is not None:
             self.var_profit_on.set(bool(s["profit_target_on"]))
@@ -550,9 +558,18 @@ class BotApp:
         self._sync_limit_entries()
 
     def _collect(self) -> dict:
+        # Per-pair lots: what's in the boxes now; pairs not shown (plan not loaded yet) keep their saved lot
+        pair_lots = dict(getattr(self, "_saved_pair_lots", {}))
+        for p, entry in self.pair_lot_entries.items():
+            text = entry.get().strip()
+            if text:
+                pair_lots[p] = text
+            else:
+                pair_lots.pop(p, None)
         return {
             "lot_size": clamp_lot(self.var_lot.get()),
             "pairs": [p for p, v in self.pair_vars.items() if v.get()],
+            "pair_lots": pair_lots,
             "profit_target_on": bool(self.var_profit_on.get()),
             "profit_target_usd": self.var_profit_usd.get().strip(),
             "loss_limit_on": bool(self.var_loss_on.get()),
@@ -560,7 +577,10 @@ class BotApp:
         }
 
     def _limits_error(self, data: dict) -> str | None:
-        """Why the daily limits can't be used as typed, or None when they're fine."""
+        """Why the pair lots or daily limits can't be used as typed, or None when they're fine."""
+        _, lot_err = parse_pair_lots(data.get("pair_lots"))
+        if lot_err:
+            return lot_err
         if data["profit_target_on"] and parse_limit_usd(data["profit_target_usd"]) is None:
             return "Enter a daily profit target in dollars (for example 50), or untick it for no target."
         if data["loss_limit_on"] and parse_limit_usd(data["loss_limit_usd"]) is None:
@@ -700,6 +720,7 @@ class BotApp:
             w.destroy()
         self.pair_vars = {}
         self.pair_widgets = []
+        self.pair_lot_entries = {}
         self.sel_all_btn.pack_forget()
         self.clr_all_btn.pack_forget()
         self.pairs_hint.configure(text="Connect your account to see the pairs your plan allows.")
@@ -735,12 +756,14 @@ class BotApp:
             w.destroy()
         self.pair_vars = {}
         self.pair_widgets = []
+        self.pair_lot_entries = {}
         if not pairs:
             self.sel_all_btn.pack_forget()
             self.clr_all_btn.pack_forget()
             self.pairs_hint.configure(text="No pairs available yet — check your plan includes the Trading Bot.")
             return
-        self.pairs_hint.configure(text="Your plan allows these. Tick the ones to trade.")
+        self.pairs_hint.configure(text="Your plan allows these. Tick the ones to trade. Lot: leave empty to use "
+                                       "your default lot, or type one for that pair.")
         self.sel_all_btn.pack(side="right", padx=(6, 0))
         self.clr_all_btn.pack(side="right")
         chosen = set(self._saved_pairs) if getattr(self, "_saved_pairs", None) else set(pairs)
@@ -756,6 +779,16 @@ class BotApp:
                                  fg_color=TEAL, hover_color=TEAL_HOVER)
             cb.pack(side="left")
             self._pair_icon(cell, p).pack(side="left", padx=(2, 8))
+            # This pair's own lot; empty = the default lot (shown greyed as the placeholder)
+            lot_entry = ctk.CTkEntry(cell, width=62, height=30, corner_radius=8, justify="center",
+                                     placeholder_text="default", font=ctk.CTkFont(size=12))
+            saved_lot = getattr(self, "_saved_pair_lots", {}).get(p)
+            if saved_lot:
+                lot_entry.insert(0, saved_lot)
+            lot_entry.pack(side="right", padx=(6, 0))
+            ctk.CTkLabel(cell, text="Lot", text_color=FAINT, font=ctk.CTkFont(size=10)).pack(side="right")
+            self.pair_lot_entries[p] = lot_entry
+            self.pair_widgets.append(lot_entry)
             name = pair_icons.display_name(p)
             txt = ctk.CTkFrame(cell, fg_color="transparent")
             txt.pack(side="left", fill="x", expand=True)
@@ -785,7 +818,7 @@ class BotApp:
             return
         err = self._limits_error(data)
         if err:
-            messagebox.showerror("Daily limits", err)
+            messagebox.showerror("Check your settings", err)
             return
         save_settings(data)
 
@@ -828,10 +861,20 @@ class BotApp:
         s.max_lot = float(cfg.get("maxLot", s.max_lot))
         s.lot_size = clamp_lot(s.lot_size, s.min_lot, s.max_lot)
 
-        # The customer's own daily limits replace the server's daily profit target / drawdown rules
         err = self._limits_error(data)
         if err:
             raise RuntimeError(err)
+
+        # The customer's lot per pair (empty box = the default lot), kept inside the server's lot limits
+        lots, _ = parse_pair_lots(data.get("pair_lots"))
+        s.pair_lots = {p: clamp_lot(v, s.min_lot, s.max_lot) for p, v in lots.items() if p in s.allowed_symbols}
+        logging.getLogger("lots").info(
+            "Lot sizes: "
+            + " · ".join(f"{p} {s.pair_lots.get(p, s.lot_size):g}" for p in s.allowed_symbols)
+            + f" (default {s.lot_size:g})"
+        )
+
+        # The customer's own daily limits replace the server's daily profit target / drawdown rules
         profit = parse_limit_usd(data["profit_target_usd"]) or DEFAULT_PROFIT_TARGET_USD
         loss = parse_limit_usd(data["loss_limit_usd"]) or DEFAULT_LOSS_LIMIT_USD
         for k, v in daily_limit_rules(data["profit_target_on"], profit, data["loss_limit_on"], loss).items():
@@ -894,11 +937,17 @@ class BotApp:
         if not pairs:
             messagebox.showerror("No pair ticked", "Tick at least one pair to test.")
             return
+        err = self._limits_error(data)
+        if err:
+            messagebox.showerror("Check your settings", err)
+            return
+        lots, _ = parse_pair_lots(data["pair_lots"])
+        lot_list = ", ".join(f"{p} {lots.get(p, data['lot_size']):g}" for p in pairs)
         if not messagebox.askokcancel(
             "Run test trade",
             "This checks that signals reach this PC, then places one REAL trade in MetaTrader 5 and closes it "
             "straight away:\n\n"
-            f"  • BUY {data['lot_size']} lot on the first open market among: {', '.join(pairs)}\n"
+            f"  • BUY on the first open market among: {lot_list} (lots)\n"
             "  • dummy stop loss / take profit 1% away\n"
             "  • closed within a second\n\n"
             "It costs about the spread on that lot. Make sure MetaTrader 5 is open and logged in.\n\nRun it now?",

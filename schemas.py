@@ -48,9 +48,10 @@ class TradeRequest(BaseModel):
         settings = get_settings()
         sym_clean = canonical_symbol(self.symbol)
 
-        # Portal (customer) build: one user lot for every pair, clamped to the server's limits
+        # Portal (customer) build: the customer's lot for this pair, else their default lot; clamped to the server's limits
         if settings.portal_mode:
-            self.volume = min(max(settings.lot_size, settings.min_lot), settings.max_lot)
+            lot = (settings.pair_lots or {}).get(sym_clean, settings.lot_size)
+            self.volume = min(max(lot, settings.min_lot), settings.max_lot)
             return self
 
         if sym_clean == "XAUUSD":

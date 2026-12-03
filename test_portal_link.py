@@ -108,7 +108,7 @@ async def run_phase2():
         except Unlinked:
             assert False, "a refused token must not read as unlinked"
     assert p._token is None
-    assert CLIENT_VERSION == "1.1.6"
+    assert CLIENT_VERSION == "1.1.7"
 
     # re-linking without restarting: a new key drops the old device's token, so the next call swaps the NEW key
     keys_seen = []

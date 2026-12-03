@@ -14,7 +14,7 @@ from portal_link import _keyring  # reuse the same credential backend as the dev
 
 _SERVICE = "BeyondSignalBot"
 _ACCOUNT = "gui_settings"
-FIELDS = ("mt5_login", "mt5_password", "mt5_server", "lot_size", "pairs",
+FIELDS = ("mt5_login", "mt5_password", "mt5_server", "lot_size", "pairs", "pair_lots",
           "profit_target_on", "profit_target_usd", "loss_limit_on", "loss_limit_usd")
 
 # Daily limits the customer starts with (the same dollar amounts the server rules used as their floor)
@@ -77,6 +77,26 @@ def clamp_lot(value, lo: float = 0.01, hi: float = 1.0) -> float:
     if v != v:  # NaN
         return lo
     return max(lo, min(hi, v))
+
+
+def parse_pair_lots(raw, lo: float = 0.01, hi: float = 1.0) -> tuple[dict[str, float], str | None]:
+    """The lot the customer typed for each pair: {MT5 code: lot}. An empty box = that pair uses the default lot
+    (left out). Returns ({}, why) when a box holds something that isn't a lot in [lo, hi] — the app then says so
+    instead of trading a size the customer didn't mean."""
+    out: dict[str, float] = {}
+    for pair, value in (raw or {}).items():
+        text = str(value if value is not None else "").strip()
+        if not text:
+            continue
+        code = str(pair).replace("/", "").upper()
+        try:
+            lot = float(text)
+        except ValueError:
+            return {}, f"The lot size for {code} must be a number like 0.02 — or leave it empty to use the default."
+        if lot != lot or lot < lo or lot > hi:
+            return {}, f"The lot size for {code} must be between {lo:g} and {hi:g}."
+        out[code] = round(lot, 2)
+    return out, None
 
 
 def parse_limit_usd(value) -> float | None:

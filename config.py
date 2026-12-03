@@ -57,7 +57,8 @@ class Settings(BaseSettings):
     # Portal mode (customer builds): no api_key; the bot links to a Beyond Signal Premium account and swaps a device
     # key for short access tokens. Your own server bot keeps portal_mode=False and uses api_key as before.
     portal_mode: bool = False
-    lot_size: float = 0.01        # the one lot the customer sets (all pairs); clamped to [min_lot, max_lot]
+    lot_size: float = 0.01        # the customer's default lot (every pair without its own); clamped to [min_lot, max_lot]
+    pair_lots: dict[str, float] = {}   # the customer's lot per pair (MT5 code, e.g. XAUUSD), overriding lot_size
     min_lot: float = 0.01         # lot clamp, set by the server config
     max_lot: float = 1.0          # lot clamp, set by the server config
 
