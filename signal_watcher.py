@@ -195,6 +195,12 @@ def _transform_signal(signal_data: dict[str, Any]) -> TradeRequest | None:
     if direction not in ("BUY", "SELL"):
         return None
 
+    # The server held this one back (gold outside 07:00-20:00 UTC, consecutive limit...): the card still shows it as a
+    # "potential" BUY / SELL, but it is not a trade
+    if signal_data.get("wasSessionFiltered"):
+        logger.info(f"Signal skipped — filtered by the server: {signal_data.get('filterReason') or 'session filter'}")
+        return None
+
     acceptable, reason = _is_confidence_acceptable(confidence, signal_data)
     if not acceptable:
         logger.info(f"Signal skipped — {reason}")
