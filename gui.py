@@ -29,6 +29,7 @@ import customtkinter as ctk
 from PIL import Image
 
 import pair_icons
+import whats_new
 
 from config import get_settings
 from portal_link import (
@@ -135,6 +136,9 @@ class BotApp:
         self._attach_logging()
         self._load_saved()
         self._refresh_link_state()
+        notes = whats_new.take_notes_to_show(CLIENT_VERSION, has_settings=bool(load_settings()))
+        if notes:
+            root.after(400, lambda: self._show_whats_new(notes))
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(300, self._drain_log)
@@ -1224,6 +1228,33 @@ class BotApp:
                 pass
         self._sync_limit_entries()   # an unticked limit's amount stays greyed out
         self._sync_ladder()          # the settings page's adaptive SL & TP too
+
+    def _show_whats_new(self, notes: list[str]) -> None:
+        """Once per update: what changed in this version (from CHANGELOG.md)."""
+        win = ctk.CTkToplevel(self.root)
+        win.title("What's new")
+        win.configure(fg_color=SURFACE)
+        win.resizable(False, False)
+        win.transient(self.root)
+        box = ctk.CTkFrame(win, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=22, pady=(18, 16))
+        ctk.CTkLabel(box, text=" UPDATED ", fg_color=TEAL_TINT, text_color=TEAL_INK, corner_radius=6,
+                     font=ctk.CTkFont(size=10, weight="bold")).pack(anchor="w")
+        ctk.CTkLabel(box, text=f"What's new in v{CLIENT_VERSION}", text_color=INK,
+                     font=ctk.CTkFont(size=17, weight="bold")).pack(anchor="w", pady=(8, 0))
+        ctk.CTkLabel(box, text="Your settings and linked account are kept.", text_color=MUTED,
+                     font=ctk.CTkFont(size=12)).pack(anchor="w", pady=(0, 10))
+        for n in notes:
+            ctk.CTkLabel(box, text=f"•  {n}", text_color=INK, font=ctk.CTkFont(size=13), anchor="w",
+                         justify="left", wraplength=340).pack(anchor="w", fill="x", pady=3)
+        ctk.CTkButton(box, text="Got it", command=win.destroy, height=38, corner_radius=10, fg_color=TEAL,
+                      hover_color=TEAL_HOVER, font=ctk.CTkFont(size=14, weight="bold")).pack(fill="x", pady=(14, 0))
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 3
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        win.grab_set()
+        win.focus_force()
 
     def _on_close(self) -> None:
         # Closing the window stops the bot (the customer's choice): no hidden background trading.

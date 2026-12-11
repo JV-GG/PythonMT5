@@ -37,6 +37,7 @@ jobs:
           python test_test_trade.py
           python test_settings_store.py
           python test_daily_limits.py
+          python test_whats_new.py
 
       - name: Work out the version
         id: ver
@@ -48,11 +49,16 @@ jobs:
             echo "v=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Release notes for this version (fails if CHANGELOG.md has none)
+        shell: bash
+        run: python whats_new.py "${{ steps.ver.outputs.v }}" > release-notes.md
+
       - name: Build the app
         run: >
           pyinstaller --onefile --windowed --name BeyondSignalBot
           --collect-all MetaTrader5 --collect-all keyring --collect-all customtkinter
           --add-data "assets/pairs;assets/pairs"
+          --add-data "CHANGELOG.md;."
           gui.py
 
       - name: Package the customer zip
@@ -88,3 +94,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: BeyondSignalBot-${{ steps.ver.outputs.v }}.zip
+          body_path: release-notes.md

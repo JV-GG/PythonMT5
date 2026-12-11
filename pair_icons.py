@@ -11,6 +11,8 @@ _NAMES = {
     "EURUSD": "Euro", "GBPUSD": "Pound", "USDJPY": "Yen", "AUDUSD": "Aussie", "USDCAD": "Loonie",
     "USDCHF": "Swissy", "NZDUSD": "Kiwi",
     "US500": "S&P 500", "US100": "Nasdaq", "US30": "Dow", "UK100": "FTSE", "DE40": "DAX", "JP225": "Nikkei",
+    "AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA", "AMZN": "Amazon", "GOOGL": "Google (Alphabet)",
+    "META": "Meta Platforms", "TSLA": "Tesla",
 }
 
 
@@ -44,5 +46,7 @@ if __name__ == "__main__":  # self-check
                       ("EURUSD", "eurusd.png"), ("US500", "us500.png"), ("WTIUSD", "wti.png")]:
         p = logo_path(sym)
         assert p is None or p.endswith(want), (sym, p)
-    assert logo_path("AAPL") is None  # no stock logo bundled
+    for t in ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"):
+        assert (logo_path(t) or "").endswith(t.lower() + ".png"), t
+    assert display_name("GOOGL") == "Google (Alphabet)"
     print("ok")
