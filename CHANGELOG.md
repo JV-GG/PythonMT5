@@ -4,6 +4,11 @@ Customers see these notes: in the bot after they update, and on the website's Tr
 Write a few short, plain bullets under a `## <version>` heading for every release. The build fails
 when the version it builds has no notes here.
 
+## 1.2.1
+- Gold trades are now held: they keep their stop loss, have no take profit, and close at 20:40 UTC (4:40 am Malaysia time). Expect more losing trades than before; winning trades are given room to run.
+- Gold trades also stay open through news. Other pairs work as before.
+- Keep MetaTrader 5 and the bot running until gold closes. If your PC is off, the trade stays open on its stop loss and closes when you start the bot again.
+
 ## 1.2.0
 - Stocks (Apple, Microsoft, NVIDIA, Google, Amazon, Meta, Tesla) now show their logo and name in the pairs list.
 - After each update, the bot shows what's changed, once.

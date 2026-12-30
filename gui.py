@@ -460,7 +460,8 @@ class BotApp:
         self.adaptive_switch = switch(
             card, "Adaptive SL & TP", self.var_adaptive_on,
             "Moves the stop loss into profit as price heads to the signal's TP1, then moves the take profit on to "
-            "TP2 and trails it. Off: every trade keeps the signal's stop loss and take profit (TP1) unchanged.")
+            "TP2 and trails it. Gold is held instead: it keeps its stop loss, has no take profit and closes at 20:40 UTC "
+            "(4:40 am Malaysia). Off: every trade keeps the signal's stop loss and take profit (TP1) unchanged.")
         self.early_switch = switch(
             card, "Early protection", self.var_early_on,
             "The small steps before 60%: cut the risk in half at 20%, then lock a little profit at 25-50%.")

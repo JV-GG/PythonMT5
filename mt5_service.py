@@ -240,7 +240,7 @@ def open_trade(request: TradeRequest, magic: int | None = None) -> TradeResponse
     if settings.dry_run or not mt5.terminal_info():
         # Dry-run / macOS simulation execution
         simulated_ticket = int(time.time() * 1000) % 1000000 + 800000
-        simulated_price = (request.sl + request.tp) / 2.0
+        simulated_price = (request.sl + (request.tp or request.tp1)) / 2.0
         logger.info(
             f"⚡ [DRY-RUN TRADE EXECUTION SIMULATED] Ticket: #{simulated_ticket} | Symbol: {symbol} | "
             f"Type: {request.order_type.upper()} | Volume: {request.volume} | Price: {simulated_price:.5f} | "
@@ -266,7 +266,7 @@ def open_trade(request: TradeRequest, magic: int | None = None) -> TradeResponse
     # ── Final pre-execution sanity check ─────────────────────────────────────────
     # Fail fast with a clear message rather than sending garbage to MT5.
     if request.order_type == "buy":
-        if not (request.sl < tick.bid and tick.ask < request.tp):
+        if not (request.sl < tick.bid and (not request.tp or tick.ask < request.tp)):   # tp 0 = no take profit
             raise MT5TradeError(
                 f"Pre-execution sanity failed for BUY {symbol}: "
                 f"SL={request.sl} must be < Bid={tick.bid:.5f} and Ask={tick.ask:.5f} must be < TP={request.tp}."
@@ -358,7 +358,8 @@ def open_trade(request: TradeRequest, magic: int | None = None) -> TradeResponse
     info = mt5.symbol_info(symbol)
     shift = round(fill_price - price, info.digits) if info else 0.0
     if slippage > 0 and shift != 0:
-        new_sl, new_tp = round(request.sl + shift, info.digits), round(request.tp + shift, info.digits)
+        new_sl = round(request.sl + shift, info.digits)
+        new_tp = round(request.tp + shift, info.digits) if request.tp else 0.0
         if getattr(modify_position_sl_tp(result.order, new_sl, new_tp), "retcode", None) == mt5.TRADE_RETCODE_DONE:
             request.sl, request.tp = new_sl, new_tp
             if request.tp1 is not None:
@@ -1236,6 +1237,7 @@ def save_active_trades() -> None:
                 "current_tp": t.current_tp,
                 "triggered_at": t.triggered_at,
                 "atr": t.atr,
+                "hold_until": t.hold_until,
             }
             for oid, t in active_trades.items()
         }
@@ -1272,10 +1274,17 @@ def load_active_trades() -> None:
                 current_tp=val.get("current_tp", val["initial_tp1"]),
                 triggered_at=val.get("triggered_at", 0.0),
                 atr=val.get("atr", 0.0),
+                hold_until=val.get("hold_until", 0.0),
             )
         logger.info(f"Loaded {len(active_trades)} active trades from persistence.")
     except Exception as e:
         logger.error(f"Failed to load active trades: {e}")
+
+
+def next_day_end(now: float, minute_of_day: int) -> float:
+    """Epoch time of the first `minute_of_day` (UTC) after `now`: when a held gold trade is closed."""
+    close = now // 86400 * 86400 + minute_of_day * 60
+    return close if close > now else close + 86400
 
 
 def register_trade(
@@ -1286,6 +1295,7 @@ def register_trade(
     initial_sl: float,
     initial_tp1: float,
     tp2: float | None = None,
+    hold_until: float = 0.0,
 ) -> None:
     """
     Register an open trade so the adaptive SL/TP managers can track it.
@@ -1301,7 +1311,8 @@ def register_trade(
         tp2=tp2,
         phase=PHASE_INITIAL,
         current_sl=initial_sl,
-        current_tp=initial_tp1,
+        current_tp=0.0 if hold_until else initial_tp1,
+        hold_until=hold_until,
     )
     save_active_trades()
 

@@ -121,6 +121,14 @@ class Settings(BaseSettings):
     noise_floor_atr_mult: float = 0.6
     noise_floor_atr_period: int = 14       # completed M1 bars in the ATR
 
+    # Gold is held instead of laddered: it keeps its stop loss, has no take profit, stays open through news, and the
+    # monitor closes it at this minute of the UTC day (20:40, before the daily rollover). The ladder closed gold winners
+    # within minutes, but the direction needs hours to pay. Replay (gold M1, 2021-2026, entries back at the 15M EMA20):
+    # +0.13 stops per trade held vs -0.03 on the ladder, positive in all six years, with 36% winners instead of 76%.
+    # Off (or adaptive_sl_tp_enabled off): gold gets the signal's TP1 like every other pair.
+    gold_hold_enabled: bool = True
+    gold_day_end_utc_min: int = 20 * 60 + 40
+
     # Trading Session Restrictions
     session_restrictions_enabled: bool = True
     allowed_sessions: str | list[str] = ["london", "asia"]

@@ -30,6 +30,7 @@ class TradeInfo:
     current_tp: float = 0.0
     triggered_at: float = 0.0
     atr: float = 0.0          # ATR(M1) when the monitor first saw the trade (noise floor); 0 = not measured yet
+    hold_until: float = 0.0   # held gold trade: epoch time to close it at; 0 = managed by the ladder
 
 
 class TradeRequest(BaseModel):

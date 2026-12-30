@@ -68,6 +68,15 @@ Instead of static SL/TP, the bot uses an active monitor loop running every `0.5s
 
 ---
 
+## 4b. 🥇 Gold is held, not laddered (v1.2.1)
+
+* **`GOLD_HOLD_ENABLED=true`** / **`GOLD_DAY_END_UTC_MIN=1240`** (minute of the UTC day: 20:40)
+* **Rule:** an `XAUUSD` trade keeps the signal's stop loss, has no take profit, skips the ladder and the news guard, and is closed at 20:40 UTC. If the bot was off at that time, it closes the trade when it starts again.
+* **Why:** the ladder closed gold winners within minutes while losers took the full stop. Replay on gold M1 bars, 2021–2026: +0.13 stops per trade held vs −0.03 on the ladder, but 36% winners instead of 76%.
+* Turning `ADAPTIVE_SL_TP_ENABLED` off gives gold its TP1 back, like every other pair.
+
+---
+
 ## 5. Circuit Breakers & Risk Management
 
 ### A. Minimum Remaining TP Distance (Chasing Filter)
@@ -87,7 +96,7 @@ Instead of static SL/TP, the bot uses an active monitor loop running every `0.5s
 
 ### D. News Event Protection
 * **`NEWS_CLOSE_ENABLED=true`** (`NEWS_CLOSE_MINUTES_BEFORE=5.0`)
-* **Rule:** Check economic calendar for high-impact releases (CPI, NFP, FOMC). Close open positions that are in profit 5 minutes before the release.
+* **Rule:** Check economic calendar for high-impact releases (CPI, NFP, FOMC). Close open positions that are in profit 5 minutes before the release (held gold trades stay open).
 
 ---
 

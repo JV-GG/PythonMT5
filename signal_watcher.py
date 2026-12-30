@@ -28,6 +28,7 @@ from mt5_service import (
     is_daily_profit_target_safe,
     is_tp_distance_safe,
     active_trades,
+    next_day_end,
     register_trade,
     MT5ConnectionError,
     MT5TradeError,
@@ -801,6 +802,12 @@ async def _poll_and_fire(client: httpx.AsyncClient) -> None:
                 _signal_outcome(signal_event, "blocked", mt5_service.last_skip_reason or "spacing")
                 continue
 
+        # Gold is held (config.gold_hold_enabled): no take profit, and the monitor closes it at the day's end
+        hold_until = 0.0
+        if trade_req.symbol == "XAUUSD" and settings.gold_hold_enabled and settings.adaptive_sl_tp_enabled:
+            hold_until = next_day_end(time.time(), settings.gold_day_end_utc_min)
+            trade_req.tp = 0.0
+
         try:
             result = open_trade(trade_req)
             if result.order_id is None or result.executed_price is None:
@@ -818,6 +825,7 @@ async def _poll_and_fire(client: httpx.AsyncClient) -> None:
                 initial_sl=trade_req.sl,
                 initial_tp1=trade_req.tp1 or trade_req.tp,
                 tp2=trade_req.tp_final,
+                hold_until=hold_until,
             )
 
             # Record the raw signal fingerprint and execution timestamp so the same signal won't fire again
@@ -825,13 +833,16 @@ async def _poll_and_fire(client: httpx.AsyncClient) -> None:
             _last_executed_signal[pair_display] = raw_fingerprint
             _last_executed_time[pair_display] = time.time()
             _signal_outcome(signal_event, "executed", order_id=result.order_id, fill_price=result.executed_price,
-                            bot_latency_ms=round((time.time() - received_at) * 1000))
+                            bot_latency_ms=round((time.time() - received_at) * 1000), held=bool(hold_until))
 
             logger.info(
                 f"Trade registered | order_id={result.order_id} symbol={trade_req.symbol} "
                 f"direction={trade_req.order_type} entry={result.executed_price} "
                 f"tp1={trade_req.tp1 or trade_req.tp} tp2={trade_req.tp_final}"
             )
+            if hold_until:
+                logger.info(f"Gold is held | order_id={result.order_id} keeps its stop loss, no take profit, "
+                            f"closes at {time.strftime('%H:%M', time.gmtime(hold_until))} UTC")
 
             # Record in SignalTrade's consecutive-direction tracker (your own bot only; customer bots never post here)
             try:

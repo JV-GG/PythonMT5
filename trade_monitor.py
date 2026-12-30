@@ -7,6 +7,8 @@ Phase 2 (trailing): Triggered when price is within monitor_tp1_proximity_pct of 
   - SL moves upward only (BUY) or downward only (SELL), locking in profit.
   - Once triggered, SL and TP both follow price — never reverse.
 
+Held gold trades (TradeInfo.hold_until) skip all of this: they keep their stop loss and are closed at the day's end.
+
 The monitor reads open positions directly from MT5 each poll cycle, so it works
 for any trade — whether opened via the watcher, the /trade endpoint, or the
 threaded manager in main.py.  All state lives in the shared `active_trades`
@@ -25,7 +27,7 @@ except ImportError:
 
 from config import canonical_symbol, get_settings
 from schemas import PHASE_INITIAL, PHASE_PARTIAL_LOCK, PHASE_TP1_HIT, TradeInfo
-from mt5_service import active_trades, close_position, log_event, modify_position_sl_tp, unregister_trade, save_active_trades
+from mt5_service import active_trades, close_position, log_event, modify_position_sl_tp, next_day_end, register_trade, unregister_trade, save_active_trades
 import news_guard
 
 logger = logging.getLogger(__name__)
@@ -231,6 +233,31 @@ def _m1_atr(symbol: str, period: int) -> float:
     return float(sum(true_ranges) / len(true_ranges))
 
 
+# ── Held gold trades ─────────────────────────────────────────────────────────
+
+DAY_END_RETRY_S = 30.0
+_day_end_tries: dict[int, tuple[float, dict | None]] = {}  # ticket -> (time, quote) of the last close the broker refused
+
+
+def _close_at_day_end(pos: dict, trade: TradeInfo) -> None:
+    """A held gold trade: nothing moves until its closing time, then it is closed at market, winning or losing."""
+    now = time.time()
+    if now < trade.hold_until:
+        return
+    ticket, symbol = pos["ticket"], pos["symbol"]
+    quote = _get_tick(symbol)
+    last = _day_end_tries.get(ticket)
+    # A closed market keeps its last quote, so wait for a new one instead of sending requests the broker can only refuse
+    if last and (now - last[0] < DAY_END_RETRY_S or quote == last[1]):
+        return
+    logger.info(f"[{ticket}] {symbol} {pos['type'].upper()} | Day end: closing the held trade ({pos['profit']:.2f})")
+    if close_position(ticket, symbol, pos["volume"], pos["type"], comment="Day end close"):
+        _day_end_tries.pop(ticket, None)
+        log_event("day_end_close", order_id=ticket, symbol=symbol, direction=pos["type"], profit=pos["profit"])
+    else:
+        _day_end_tries[ticket] = (now, quote)
+
+
 # ── Position processing ──────────────────────────────────────────────────────
 
 _JPY_PAIRS = {"USDJPY", "GBPJPY", "EURJPY", "AUDJPY", "CADJPY", "CHFJPY"}
@@ -250,6 +277,16 @@ def _process_one_position(pos: dict) -> None:
 
     trade = active_trades.get(ticket)
     if trade is None:
+        s = get_settings()
+        if pos["magic"] == s.magic_number and not pos["tp"] and _get_clean_symbol(symbol) == "XAUUSD":
+            # Only a held trade has no take profit. Its record is gone (file deleted, new PC, MT5 was on another account)
+            # and nothing else would ever close it, so track it again.
+            logger.info(f"[{ticket}] {symbol} {direction.upper()} | Held gold trade found without a record: tracking it again")
+            register_trade(ticket, "XAUUSD", direction, pos["price_open"], current_sl, 0.0,
+                           hold_until=next_day_end(time.time(), s.gold_day_end_utc_min))
+        return
+    if trade.hold_until:
+        _close_at_day_end(pos, trade)
         return
     if not get_settings().adaptive_sl_tp_enabled:
         # The customer turned adaptive SL & TP off: leave the signal's stop loss and take profit as they are
@@ -616,6 +653,9 @@ def _guard_news(positions: list[dict]) -> None:
         ticket = pos["ticket"]
         if pos["magic"] != settings.magic_number or ticket in _news_closed:
             continue
+        trade = active_trades.get(ticket)
+        if trade is not None and trade.hold_until:
+            continue   # held gold rides through on its stop loss: banking only the winners cost a third of the replay's gain
         event = news_guard.upcoming_event(_get_clean_symbol(pos["symbol"]), events, settings.news_close_minutes_before)
         if event is None:
             continue

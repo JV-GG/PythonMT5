@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt pyinstaller
 
-      - name: Check the code (compile everything + portal link, test-trade, settings and daily-limit tests)
+      - name: Check the code (compile everything + portal link, test-trade, settings, daily-limit and gold-hold tests)
         run: |
           python -m compileall -q .
           python test_portal_link.py
@@ -38,6 +38,7 @@ jobs:
           python test_settings_store.py
           python test_daily_limits.py
           python test_whats_new.py
+          python test_gold_hold.py
 
       - name: Work out the version
         id: ver

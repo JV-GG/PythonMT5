@@ -4,7 +4,7 @@ News guard — protects open positions from high-impact releases (CPI, NFP, rate
 SignalTrade stops publishing new signals from 15 minutes before to 15 minutes after a high-impact release in a currency
 the pair trades on, but a trade opened earlier stays open through it, and those releases often spike through the stop.
 A few minutes before such a release this closes the bot's positions on the affected symbols that are in profit (banks
-the gain); losing positions are left on their stop loss.
+the gain); losing positions are left on their stop loss. Held gold trades are left alone (trade_monitor.py).
 
 Calendar: the free Forex Factory weekly feed (same one SignalTrade uses), cached in memory and refreshed at most hourly.
 If the feed is unreachable the last copy is kept.
