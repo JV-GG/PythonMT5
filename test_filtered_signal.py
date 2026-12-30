@@ -2,6 +2,7 @@
 import os
 
 os.environ.setdefault("DRY_RUN", "true")
+os.environ["XAUUSD_ALLOWED_WEEKDAYS"] = "monday,tuesday,wednesday,thursday,friday,saturday,sunday"  # any day the test runs
 
 from signal_watcher import _transform_signal
 

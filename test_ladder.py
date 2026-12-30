@@ -8,7 +8,7 @@ sent: list[tuple[str, float, float]] = []
 price = 0.0
 tm.get_settings = lambda: SimpleNamespace(
     noise_floor_atr_mult=0.0, early_risk_reduction_enabled=False, phase1_trigger_pct=0.60, phase1_lock_pct=0.50,
-    phase2_lock_pct=0.70, trailing_sl_pct=0.20, monitor_tp1_proximity_pct=0.10,
+    phase2_lock_pct=0.70, trailing_sl_pct=0.20, monitor_tp1_proximity_pct=0.10, adaptive_sl_tp_enabled=True,
 )
 tm._get_tick = lambda s: {"bid": price, "ask": price}
 tm._modify_position = lambda t, s, d, sl, tp, csl, ctp, stage="", price=None: (sent.append((stage, round(sl, 2), round(tp, 2))), (True, sl, tp))[1]
